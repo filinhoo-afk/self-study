@@ -383,6 +383,100 @@ long.pivot(index='Модель', columns='Признаки', values='MAE')   # �
 
 `pivot` только перекладывает значения (строки → столбцы) и ничего не считает; если для пары «индекс + столбец» значений несколько — ошибка, тогда нужен `groupby` или `pivot_table`.
 
+## Нейросети в Keras (пара 08)
+
+Та же задача про цену машины: разрез 60/20/20 и правило про утечку — как в разделе выше.
+
+### Подготовка
+
+```python
+import os
+os.environ['KERAS_BACKEND'] = 'torch'    # строго ДО import keras
+import keras
+from sklearn.preprocessing import StandardScaler
+
+scaler = StandardScaler()
+X_train = scaler.fit_transform(train[features])   # запомнить среднее и разброс по train и применить
+X_valid = scaler.transform(valid[features])       # только применить
+y_train = train['Price'] / 10_000                 # цену — к числам около единицы
+```
+
+⚠ Прогноз и MAE из истории обучения получаются в тех же единицах → чтобы вернуть евро, умножить на 10 000.
+
+### Собрать и обучить
+
+```python
+keras.utils.set_random_seed(42)
+model = keras.Sequential([
+    keras.Input(shape=(4,)),                      # 4 признака на входе
+    keras.layers.Dense(16, activation='relu'),
+    keras.layers.Dense(8, activation='relu'),
+    keras.layers.Dense(1),                        # выход регрессии, без активации
+])
+model.compile(optimizer='adam', loss='mse', metrics=['mae'])
+stop = keras.callbacks.EarlyStopping(
+    monitor='val_mae', mode='min', patience=10, restore_best_weights=True
+)
+history = model.fit(X_train, y_train, validation_data=(X_valid, y_valid),
+                    epochs=30, batch_size=256, callbacks=[stop], verbose=0)
+pred = model.predict(X_valid, verbose=0).ravel()  # ravel: таблица (n, 1) → плоский массив
+```
+
+| команда | что делает | меняет веса? |
+|---|---|---|
+| `compile` | задаёт, как учить: оптимизатор, потери, метрики | нет |
+| `fit` | проходит train эпохами, батчами | да |
+| `predict` | считает прогноз | нет |
+
+```python
+history.history['val_mae']                 # список: по числу на эпоху (ещё loss, mae, val_loss)
+j = np.argmin(history.history['val_mae'])  # позиция минимума, с нуля → номер эпохи j + 1
+```
+
+- **Эпоха** — проход по всему train; **батч** — порция строк, после которой обновляются веса.
+- `loss` обучение уменьшает; `metrics` только показывает.
+- `patience` — сколько эпох ждать нового рекорда. Слишком маленькое — остановка на временной паузе. `restore_best_weights=True` — в модели останутся веса лучшей эпохи, а не последней.
+
+### Активация и лосс
+
+| активация | изгиб | где |
+|---|---|---|
+| `linear` | нет | выход регрессии; в скрытых слоях бесполезна: слои складываются в одну формулу |
+| `relu` | да (отрицательное → 0) | скрытые слои, основной вариант |
+| `tanh` | да (значения от −1 до 1) | скрытые слои |
+| `sigmoid` | да (значения от 0 до 1) | выход при двух классах — вероятность |
+
+| loss | за чем следит сильнее | когда |
+|---|---|---|
+| `'mse'` | крупные промахи (квадрат) | редкие большие значения важны |
+| `'mae'` | типичный промах (модуль) | нужен меньший средний промах |
+| `'binary_crossentropy'` | вероятность против настоящего класса | два класса, выход `sigmoid` |
+
+- `Dense(1)` без скрытых слоёв = линейная регрессия.
+- Числа разных лоссов между собой не сравнивают: сравнивают модели по одной метрике.
+
+### Недообучение и переобучение
+
+| | train | validation |
+|---|---|---|
+| недообучение | ошибка высокая | тоже высокая |
+| переобучение | всё лучше | после какой-то эпохи хуже |
+
+Эпоху, активацию, лосс, `k` у kNN выбирают по **validation**; **test** — один раз в конце.
+
+Из лабы на цене: линейная модель ≈4500 € MAE на test, выбранная сеть (ReLU + MAE) ≈2770 €.
+
+### Классы и вспомогательное
+
+```python
+X, y = make_moons(n_samples=1000, noise=0.25, random_state=100)   # два «полумесяца»
+train_test_split(X, y, test_size=0.4, stratify=y, random_state=42) # доли классов сохраняются
+train.sample(n=128, random_state=42)                               # 128 случайных строк DataFrame
+```
+
+- С `linear` в скрытых слоях граница классов — прямая, с `relu` — гнётся.
+- kNN: маленькое `k` (1) → переобучение, очень большое (301) → недообучение.
+
 ## Kaggle Learn
 
 - Сначала запустить первую ячейку (setup), иначе проверка не работает.
